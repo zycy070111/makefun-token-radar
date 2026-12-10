@@ -167,6 +167,18 @@ export class SnapshotError extends Error {
   }
 }
 
+/** One snapshot row the parser skipped or repaired: what was wrong and what happened to it. */
+export interface SnapshotWarning {
+  /** The row's position in the snapshot's protocols array. */
+  index: number;
+  /** The row's slug when it has a usable one, else null. */
+  slug: string | null;
+  /** What was wrong with the row. */
+  reason: string;
+  /** Whether the row was dropped from the board entirely, or repaired and kept. */
+  outcome: 'skipped' | 'repaired';
+}
+
 const DAY_MS = 86_400_000;
 
 /** A finite number, else `fallback`. */
@@ -483,8 +495,98 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   return { board, radar };
 }
 
-/** The snapshot out of a file's text, refused unless it is the shape the model scores. */
-export function parseSnapshot(text: string): Snapshot {
+/**
+ * One protocol row out of the snapshot's raw JSON, or null when the row is too malformed to
+ * score. A row is skipped, with a warning, when it has no usable slug or name, or no finite,
+ * non-negative TVL: without those the model cannot rank it, and one bad row must not refuse
+ * a whole snapshot. Anything else repairable is repaired with a warning instead: non-string
+ * chain entries are dropped, an unparseable listed date is treated as unknown, and a
+ * non-finite change or market cap, or a non-string category, gecko id or symbol, is treated
+ * as absent — the same values the scorer already treats as missing.
+ */
+export function validateProtocol(raw: unknown, index: number): { protocol: SnapshotProtocol | null; warnings: SnapshotWarning[] } {
+  const warnings: SnapshotWarning[] = [];
+  const warn = (slug: string | null, reason: string, outcome: 'skipped' | 'repaired'): void => {
+    warnings.push({ index, slug, reason, outcome });
+  };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    warn(null, 'not an object', 'skipped');
+    return { protocol: null, warnings };
+  }
+  const p = raw as Record<string, unknown>;
+  const slug = typeof p.slug === 'string' && p.slug.length > 0 ? p.slug : null;
+  if (slug === null) {
+    warn(null, 'no usable slug', 'skipped');
+    return { protocol: null, warnings };
+  }
+  if (typeof p.name !== 'string' || p.name.length === 0) {
+    warn(slug, 'no usable name', 'skipped');
+    return { protocol: null, warnings };
+  }
+  if (typeof p.tvl_usd !== 'number' || !Number.isFinite(p.tvl_usd) || p.tvl_usd < 0) {
+    warn(slug, 'no finite, non-negative TVL', 'skipped');
+    return { protocol: null, warnings };
+  }
+
+  /** A finite number field, or null with a warning when it is present but unusable. */
+  const finiteOrNull = (value: unknown, field: string): number | null => {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    warn(slug, `${field} is not a finite number, treated as absent`, 'repaired');
+    return null;
+  };
+
+  /** A string field, or null with a warning when it is present but unusable. */
+  const stringOrNull = (value: unknown, field: string): string | null => {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'string') return value;
+    warn(slug, `${field} is not a string, treated as absent`, 'repaired');
+    return null;
+  };
+
+  let chains: string[] = [];
+  if (Array.isArray(p.chains)) {
+    const dropped = p.chains.filter((c) => typeof c !== 'string').length;
+    if (dropped > 0) warn(slug, `${dropped} non-string chain ${dropped === 1 ? 'entry' : 'entries'} dropped`, 'repaired');
+    chains = p.chains.filter((c): c is string => typeof c === 'string');
+  } else if (p.chains !== null && p.chains !== undefined) {
+    warn(slug, 'chains is not an array, treated as no chains', 'repaired');
+  }
+
+  let listedAt: string | null = null;
+  if (typeof p.listed_at === 'string') {
+    if (Number.isFinite(Date.parse(p.listed_at))) listedAt = p.listed_at;
+    else warn(slug, `listed_at ${JSON.stringify(p.listed_at)} is not a date, treated as unknown`, 'repaired');
+  } else if (p.listed_at !== null && p.listed_at !== undefined) {
+    warn(slug, 'listed_at is not a string, treated as unknown', 'repaired');
+  }
+
+  return {
+    protocol: {
+      slug,
+      name: p.name,
+      category: stringOrNull(p.category, 'category'),
+      chains,
+      tvl_usd: p.tvl_usd,
+      change_7d: finiteOrNull(p.change_7d, 'change_7d'),
+      mcap_usd: finiteOrNull(p.mcap_usd, 'mcap_usd'),
+      listed_at: listedAt,
+      gecko_id: stringOrNull(p.gecko_id, 'gecko_id'),
+      symbol: stringOrNull(p.symbol, 'symbol'),
+    },
+    warnings,
+  };
+}
+
+/**
+ * The snapshot out of a file's text, with the warnings its rows raised. The document itself
+ * is still refused unless it is the shape the model scores — a date, a source, a positive
+ * floor, a protocols array and a watchlist of slugs — but a single malformed protocol row no
+ * longer refuses the whole snapshot: it is skipped with a warning, and a duplicate slug keeps
+ * its first record and drops the later ones. A skipped watchlist row is still caught downstream:
+ * boardIssue refuses a board that misses watchlist coverage.
+ */
+export function parseSnapshot(text: string): { snapshot: Snapshot; warnings: SnapshotWarning[] } {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -498,31 +600,29 @@ export function parseSnapshot(text: string): Snapshot {
   if (typeof o.floor_usd !== 'number' || !Number.isSafeInteger(o.floor_usd) || o.floor_usd <= 0) throw new SnapshotError('snapshot.json has no floor_usd');
   if (!Array.isArray(o.protocols)) throw new SnapshotError('snapshot.json has no protocols array');
   if (!Array.isArray(o.watchlist) || o.watchlist.some((s) => typeof s !== 'string')) throw new SnapshotError('snapshot.json has no watchlist of slugs');
-  const protocols = o.protocols.map((v, i) => {
-    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new SnapshotError(`snapshot.json's protocol ${i} is not an object`);
-    const p = v as Record<string, unknown>;
-    if (typeof p.slug !== 'string' || typeof p.name !== 'string' || typeof p.tvl_usd !== 'number' || !Number.isFinite(p.tvl_usd)) {
-      throw new SnapshotError(`snapshot.json's protocol ${i} lacks a slug, a name or a TVL`);
+  const warnings: SnapshotWarning[] = [];
+  const seen = new Set<string>();
+  const protocols: SnapshotProtocol[] = [];
+  o.protocols.forEach((v, i) => {
+    const { protocol, warnings: rowWarnings } = validateProtocol(v, i);
+    warnings.push(...rowWarnings);
+    if (protocol === null) return;
+    if (seen.has(protocol.slug)) {
+      warnings.push({ index: i, slug: protocol.slug, reason: 'duplicate slug, later record dropped', outcome: 'skipped' });
+      return;
     }
-    return {
-      slug: p.slug,
-      name: p.name,
-      category: typeof p.category === 'string' ? p.category : null,
-      chains: Array.isArray(p.chains) ? p.chains.filter((c): c is string => typeof c === 'string') : [],
-      tvl_usd: p.tvl_usd,
-      change_7d: typeof p.change_7d === 'number' && Number.isFinite(p.change_7d) ? p.change_7d : null,
-      mcap_usd: typeof p.mcap_usd === 'number' && Number.isFinite(p.mcap_usd) ? p.mcap_usd : null,
-      listed_at: typeof p.listed_at === 'string' ? p.listed_at : null,
-      gecko_id: typeof p.gecko_id === 'string' ? p.gecko_id : null,
-      symbol: typeof p.symbol === 'string' ? p.symbol : null,
-    };
+    seen.add(protocol.slug);
+    protocols.push(protocol);
   });
   return {
-    as_of: o.as_of,
-    source: o.source,
-    floor_usd: o.floor_usd,
-    protocols,
-    watchlist: o.watchlist as string[],
+    snapshot: {
+      as_of: o.as_of,
+      source: o.source,
+      floor_usd: o.floor_usd,
+      protocols,
+      watchlist: o.watchlist as string[],
+    },
+    warnings,
   };
 }
 

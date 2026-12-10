@@ -4,6 +4,9 @@
 // every pre-token protocol with the radar-2 model in lib/model.ts, writes the ranked board to
 // /output/board.json, and copies this repository's dashboard/ and screenshots/ to /output. Last,
 // it writes /output/dossier.json, the summary the judge reads, with the vendored make.fun library.
+// Snapshot rows are validated in lib/model.ts: a row with no usable slug, name or non-negative
+// TVL is skipped with a warning on stderr, and a repairable row is repaired with a warning;
+// a skipped watchlist row is still caught by the board's coverage gate below.
 //
 // The dashboard is a static page, no framework and no network: dashboard/index.html, dashboard/app.css
 // and dashboard/app.js read /output/data.js, which this program writes from the same board. The
@@ -44,7 +47,12 @@ if (!existsSync(inputFile)) {
 }
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
-const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
+const { snapshot, warnings } = parseSnapshot(readFileSync(inputFile, 'utf8'));
+for (const w of warnings) {
+  process.stderr.write(`token radar: snapshot row ${w.index}${w.slug === null ? '' : ` (${w.slug})`}: ${w.reason} — ${w.outcome}\n`);
+}
+const skipped = warnings.filter((w) => w.outcome === 'skipped').length;
+const repaired = warnings.filter((w) => w.outcome === 'repaired').length;
 const { board, radar } = buildRadar(snapshot);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
@@ -88,6 +96,6 @@ for (const name of shots) {
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside; ${skipped} snapshot row${skipped === 1 ? '' : 's'} skipped, ${repaired} repaired)\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

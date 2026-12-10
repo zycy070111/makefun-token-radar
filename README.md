@@ -38,6 +38,13 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path to snapshot.js
 
 The program is deterministic: two runs on the same snapshot write the same bytes.
 
+Snapshot rows are validated before scoring: a row with no usable slug or name, or no
+finite, non-negative TVL, is skipped with a warning on stderr, and a repairable row
+(non-string chain entries, an unparseable listed date, a non-finite change or market cap)
+is repaired with a warning instead. A duplicate slug keeps its first record. A skipped
+watchlist row is still caught: the board's coverage gate refuses a board that misses
+watchlist slugs.
+
 ## License
 
 MIT (see LICENSE).
