@@ -1,9 +1,19 @@
-# Token Radar
+# makefun-token-radar
+
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/zycy070111/makefun-token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/zycy070111/makefun-token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
 A token launch radar for make.fun's `token-radar-01` bounty: a program (`main.ts`,
 Node 22, standard library only) that reads the sealed DefiLlama snapshot, scores every
 pre-token protocol with the radar-2 model, and writes a ranked board, a static dashboard
 and three screenshots.
+
+## Run it
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path to snapshot.json>
+```
 
 ## What it builds
 
@@ -30,12 +40,6 @@ TVL, seven-day growth, age with no token, and chain reach — all from the snaps
 figures. No protocol name is special-cased. Live-token protocols are shown with their
 market caps, never ranked as pre-token.
 
-## Run it
-
-```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path to snapshot.json>
-```
-
 The program is deterministic: two runs on the same snapshot write the same bytes.
 
 Snapshot rows are validated before scoring: a row with no usable slug or name, or no
@@ -48,3 +52,7 @@ watchlist slugs.
 ## License
 
 MIT (see LICENSE).
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=6syxhnzg&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
